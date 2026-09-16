@@ -1,0 +1,22 @@
+{
+  "name": "Cozy Cupboard",
+  "short_name": "Cupboard",
+  "description": "A cozy home overview of staples, extras to buy, and dinner ideas.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fbdf9d",
+  "theme_color": "#b6e2dd",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}
