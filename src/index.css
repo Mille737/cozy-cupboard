@@ -693,6 +693,101 @@ h1 {
   flex: none;
 }
 
+.todo-add-sheet {
+  padding-bottom: 10px;
+}
+
+.todo-card {
+  padding-bottom: 12px;
+}
+
+.todo-card .add-row {
+  margin-top: 10px;
+  margin-bottom: 6px;
+}
+
+.todo-empty {
+  padding: 6px 4px 4px;
+  font-size: 0.92rem;
+}
+
+.todo-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  padding-right: 0;
+}
+
+.todo-check {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  min-height: 40px;
+  cursor: pointer;
+}
+
+.todo-text {
+  overflow-wrap: anywhere;
+}
+
+.todo-row.is-have .todo-text {
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+  text-decoration-color: rgba(90, 110, 100, 0.55);
+}
+
+.todo-remove {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+}
+
+.todo-remove svg {
+  width: 16px;
+  height: 16px;
+}
+
+.inline-confirm {
+  margin: 4px 0 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(251, 179, 157, 0.28);
+  border: 1px solid rgba(196, 123, 104, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.inline-confirm-actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+
+.confirm-keep,
+.confirm-remove {
+  border: 0;
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 0.78rem;
+  font-weight: 800;
+}
+
+.confirm-keep {
+  background: var(--cream);
+  color: var(--ink);
+}
+
+.confirm-remove {
+  background: var(--terracotta);
+  color: var(--ink);
+}
+
 .dock {
   position: fixed;
   left: 50%;
@@ -700,7 +795,7 @@ h1 {
   transform: translateX(-50%);
   width: min(520px, 100%);
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 6px;
   padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
   background: rgba(251, 223, 157, 0.92);

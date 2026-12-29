@@ -18,11 +18,25 @@ export type DinnerIdea = {
   notes: string
 }
 
+export type TodoItem = {
+  id: string
+  text: string
+  done: boolean
+}
+
+export type TodoList = {
+  id: string
+  name: string
+  accent: string
+  items: TodoItem[]
+}
+
 export type CupboardState = {
   categories: StapleCategory[]
   inStock: Record<string, boolean>
   extras: ExtraItem[]
   dinners: DinnerIdea[]
+  todoLists: TodoList[]
   /** Section ids that are open; missing ids stay collapsed. */
   expanded: string[]
 }
@@ -38,6 +52,7 @@ export function emptyState(): CupboardState {
     inStock: defaultStock(),
     extras: [],
     dinners: [],
+    todoLists: [],
     expanded: [],
   }
 }
@@ -85,6 +100,31 @@ function asExpanded(
   return []
 }
 
+function asTodoLists(value: unknown): TodoList[] {
+  if (!Array.isArray(value)) return []
+  const lists: TodoList[] = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object') continue
+    const row = entry as Partial<TodoList>
+    if (typeof row.id !== 'string' || typeof row.name !== 'string') continue
+    const items: TodoItem[] = Array.isArray(row.items)
+      ? row.items.flatMap((item) => {
+          if (!item || typeof item !== 'object') return []
+          const todo = item as Partial<TodoItem>
+          if (typeof todo.id !== 'string' || typeof todo.text !== 'string') return []
+          return [{ id: todo.id, text: todo.text, done: Boolean(todo.done) }]
+        })
+      : []
+    lists.push({
+      id: row.id,
+      name: row.name,
+      accent: refreshAccent(row.id, typeof row.accent === 'string' ? row.accent : ''),
+      items,
+    })
+  }
+  return lists
+}
+
 export function normalizeState(
   parsed: (Partial<CupboardState> & { collapsed?: unknown }) | null | undefined,
 ): CupboardState {
@@ -96,6 +136,7 @@ export function normalizeState(
     inStock: { ...defaultStock(categories), ...parsed.inStock },
     extras: Array.isArray(parsed.extras) ? parsed.extras : [],
     dinners: Array.isArray(parsed.dinners) ? parsed.dinners : [],
+    todoLists: asTodoLists(parsed.todoLists),
     expanded: asExpanded(parsed, categories),
   }
 }

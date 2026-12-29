@@ -8,6 +8,7 @@ import {
 import {
   BasketIcon,
   CategoryIcon,
+  ChecklistIcon,
   CheckIcon,
   ChevronIcon,
   CloseIcon,
@@ -35,9 +36,10 @@ import {
   type CupboardState,
   type DinnerIdea,
   type ExtraItem,
+  type TodoList,
 } from './storage'
 
-type Tab = 'cupboard' | 'shop' | 'dinners'
+type Tab = 'cupboard' | 'shop' | 'dinners' | 'todos'
 
 function stateFingerprint(state: CupboardState) {
   return JSON.stringify(state)
@@ -50,6 +52,7 @@ function App() {
   const [inStock, setInStock] = useState<Record<string, boolean>>({})
   const [extras, setExtras] = useState<ExtraItem[]>([])
   const [dinners, setDinners] = useState<DinnerIdea[]>([])
+  const [todoLists, setTodoLists] = useState<TodoList[]>([])
   const [expanded, setExpanded] = useState<string[]>([])
   const [ready, setReady] = useState(false)
   const [leavingIds, setLeavingIds] = useState<string[]>([])
@@ -70,6 +73,7 @@ function App() {
     setInStock(next.inStock)
     setExtras(next.extras)
     setDinners(next.dinners)
+    setTodoLists(next.todoLists)
     setExpanded(next.expanded)
     saveState(next)
   }
@@ -139,7 +143,7 @@ function App() {
 
   useEffect(() => {
     if (!ready) return
-    const state = { categories, inStock, extras, dinners, expanded }
+    const state = { categories, inStock, extras, dinners, todoLists, expanded }
     latestState.current = state
     saveState(state)
 
@@ -169,7 +173,7 @@ function App() {
         pushTimer.current = null
       }
     }
-  }, [ready, categories, inStock, extras, dinners, expanded, session])
+  }, [ready, categories, inStock, extras, dinners, todoLists, expanded, session])
 
   useEffect(() => {
     if (!cloudConfigured || !session || !ready) return
@@ -263,6 +267,14 @@ function App() {
 
   const needCount = needByCategory.reduce((sum, category) => sum + category.needed.length, 0)
   const shopCount = needCount + extras.length
+  const todoOpenCount = useMemo(
+    () =>
+      todoLists.reduce(
+        (sum, list) => sum + list.items.filter((item) => !item.done).length,
+        0,
+      ),
+    [todoLists],
+  )
 
   function toggleStaple(id: string) {
     setInStock((current) => ({ ...current, [id]: !current[id] }))
@@ -415,6 +427,104 @@ function App() {
     )
   }
 
+  function addTodoList(name: string) {
+    const trimmed = name.trim()
+    if (!trimmed) return
+    const listId = uid()
+    setTodoLists((current) => [
+      {
+        id: listId,
+        name: trimmed,
+        accent: nextAccent(current.length),
+        items: [],
+      },
+      ...current,
+    ])
+    setExpanded((current) =>
+      current.includes(`todo:${listId}`) ? current : [...current, `todo:${listId}`],
+    )
+  }
+
+  function renameTodoList(listId: string, name: string) {
+    setTodoLists((current) =>
+      current.map((list) => (list.id === listId ? { ...list, name } : list)),
+    )
+  }
+
+  function removeTodoList(listId: string) {
+    setTodoLists((current) => current.filter((list) => list.id !== listId))
+    setExpanded((current) => current.filter((entry) => entry !== `todo:${listId}`))
+  }
+
+  function moveTodoList(index: number, direction: -1 | 1) {
+    setTodoLists((current) => moveItem(current, index, direction))
+  }
+
+  function addTodoItem(listId: string, text: string) {
+    const trimmed = text.trim()
+    if (!trimmed) return
+    setTodoLists((current) =>
+      current.map((list) =>
+        list.id === listId
+          ? {
+              ...list,
+              items: [...list.items, { id: uid(), text: trimmed, done: false }],
+            }
+          : list,
+      ),
+    )
+  }
+
+  function toggleTodoItem(listId: string, itemId: string) {
+    setTodoLists((current) =>
+      current.map((list) =>
+        list.id === listId
+          ? {
+              ...list,
+              items: list.items.map((item) =>
+                item.id === itemId ? { ...item, done: !item.done } : item,
+              ),
+            }
+          : list,
+      ),
+    )
+  }
+
+  function renameTodoItem(listId: string, itemId: string, text: string) {
+    setTodoLists((current) =>
+      current.map((list) =>
+        list.id === listId
+          ? {
+              ...list,
+              items: list.items.map((item) =>
+                item.id === itemId ? { ...item, text } : item,
+              ),
+            }
+          : list,
+      ),
+    )
+  }
+
+  function removeTodoItem(listId: string, itemId: string) {
+    setTodoLists((current) =>
+      current.map((list) =>
+        list.id === listId
+          ? { ...list, items: list.items.filter((item) => item.id !== itemId) }
+          : list,
+      ),
+    )
+  }
+
+  function moveTodoItem(listId: string, index: number, direction: -1 | 1) {
+    setTodoLists((current) =>
+      current.map((list) =>
+        list.id === listId
+          ? { ...list, items: moveItem(list.items, index, direction) }
+          : list,
+      ),
+    )
+  }
+
   return (
     <div className={`app${editing ? ' is-editing' : ''}`}>
       <div className="paper-grain" aria-hidden="true" />
@@ -510,6 +620,24 @@ function App() {
                 onRemove={removeDinner}
               />
             )}
+            {tab === 'todos' && (
+              <Todos
+                editing={editing}
+                lists={todoLists}
+                expanded={expanded}
+                openCount={todoOpenCount}
+                onToggleExpanded={toggleExpanded}
+                onAddList={addTodoList}
+                onRenameList={renameTodoList}
+                onRemoveList={removeTodoList}
+                onMoveList={moveTodoList}
+                onAddItem={addTodoItem}
+                onToggleItem={toggleTodoItem}
+                onRenameItem={renameTodoItem}
+                onRemoveItem={removeTodoItem}
+                onMoveItem={moveTodoItem}
+              />
+            )}
           </main>
 
           <nav className="dock" aria-label="Main">
@@ -531,6 +659,13 @@ function App() {
               onClick={() => setTab('dinners')}
               icon={<ForkIcon />}
               label="Dinners"
+            />
+            <TabButton
+              active={tab === 'todos'}
+              onClick={() => setTab('todos')}
+              icon={<ChecklistIcon />}
+              label="To-do"
+              badge={todoOpenCount}
             />
           </nav>
         </>
@@ -1053,6 +1188,259 @@ function Dinners({
             </li>
           ))}
         </ul>
+      )}
+    </section>
+  )
+}
+
+function Todos({
+  editing,
+  lists,
+  expanded,
+  openCount,
+  onToggleExpanded,
+  onAddList,
+  onRenameList,
+  onRemoveList,
+  onMoveList,
+  onAddItem,
+  onToggleItem,
+  onRenameItem,
+  onRemoveItem,
+  onMoveItem,
+}: {
+  editing: boolean
+  lists: TodoList[]
+  expanded: string[]
+  openCount: number
+  onToggleExpanded: (id: string) => void
+  onAddList: (name: string) => void
+  onRenameList: (listId: string, name: string) => void
+  onRemoveList: (listId: string) => void
+  onMoveList: (index: number, direction: -1 | 1) => void
+  onAddItem: (listId: string, text: string) => void
+  onToggleItem: (listId: string, itemId: string) => void
+  onRenameItem: (listId: string, itemId: string, text: string) => void
+  onRemoveItem: (listId: string, itemId: string) => void
+  onMoveItem: (listId: string, index: number, direction: -1 | 1) => void
+}) {
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+
+  function handleRequestDelete(list: TodoList) {
+    if (list.items.length === 0) {
+      onRemoveList(list.id)
+      return
+    }
+    setConfirmDeleteId(list.id)
+  }
+
+  return (
+    <section className="panel">
+      <div className="panel-head">
+        <h2>To-do lists</h2>
+        <p className="status-line">
+          {lists.length === 0
+            ? 'Start a list for errands, chores, or anything else.'
+            : openCount === 0
+              ? 'Everything on your lists is ticked off.'
+              : `${openCount} thing${openCount === 1 ? '' : 's'} left across ${lists.length} list${lists.length === 1 ? '' : 's'}.`}
+        </p>
+      </div>
+
+      <article className="sheet todo-add-sheet">
+        <h3>New list</h3>
+        <AddRow
+          placeholder="Weekend chores, packing list…"
+          label="New list name"
+          onAdd={onAddList}
+        />
+      </article>
+
+      {lists.length === 0 ? (
+        <p className="empty">
+          No lists yet. Give one a name above and start adding things to it.
+        </p>
+      ) : (
+        lists.map((list, listIndex) => {
+          const expandKey = `todo:${list.id}`
+          const isOpen = expanded.includes(expandKey)
+          const panelId = `todo-panel-${list.id}`
+          const left = list.items.filter((item) => !item.done).length
+          const isConfirming = confirmDeleteId === list.id
+
+          return (
+            <article
+              className={`category todo-card${isOpen ? '' : ' is-folded'}`}
+              key={list.id}
+            >
+              <header className="category-head">
+                <button
+                  type="button"
+                  className="category-toggle"
+                  onClick={() => onToggleExpanded(expandKey)}
+                  aria-expanded={isOpen}
+                  aria-controls={panelId}
+                >
+                  <span
+                    className="category-icon"
+                    style={{ background: list.accent, color: 'var(--ink)' }}
+                  >
+                    <ChecklistIcon />
+                  </span>
+                  <div className="category-title">
+                    {editing ? (
+                      <input
+                        className="inline-edit title-edit"
+                        value={list.name}
+                        onClick={(event) => event.stopPropagation()}
+                        onChange={(event) => onRenameList(list.id, event.target.value)}
+                        aria-label="List name"
+                      />
+                    ) : (
+                      <h3>{list.name}</h3>
+                    )}
+                    <p>
+                      {list.items.length === 0
+                        ? 'Empty list'
+                        : left === 0
+                          ? 'All done'
+                          : `${left} of ${list.items.length} left`}
+                    </p>
+                  </div>
+                  <span className={`fold-chevron${isOpen ? ' is-open' : ''}`} aria-hidden="true">
+                    <ChevronIcon />
+                  </span>
+                </button>
+                {editing ? (
+                  <div className="row-actions">
+                    <MoveButtons
+                      label={list.name}
+                      onUp={() => onMoveList(listIndex, -1)}
+                      onDown={() => onMoveList(listIndex, 1)}
+                      disableUp={listIndex === 0}
+                      disableDown={listIndex === lists.length - 1}
+                    />
+                    <button
+                      type="button"
+                      className="icon-btn danger"
+                      onClick={() => handleRequestDelete(list)}
+                      aria-label={`Remove ${list.name}`}
+                    >
+                      <CloseIcon />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="ghost-x"
+                    onClick={() => handleRequestDelete(list)}
+                    aria-label={`Remove ${list.name}`}
+                  >
+                    <CloseIcon />
+                  </button>
+                )}
+              </header>
+
+              {isConfirming && (
+                <div className="inline-confirm" role="alert">
+                  <span>
+                    Remove “{list.name}” and its {list.items.length} item
+                    {list.items.length === 1 ? '' : 's'}?
+                  </span>
+                  <div className="inline-confirm-actions">
+                    <button
+                      type="button"
+                      className="confirm-keep"
+                      onClick={() => setConfirmDeleteId(null)}
+                    >
+                      Keep
+                    </button>
+                    <button
+                      type="button"
+                      className="confirm-remove"
+                      onClick={() => {
+                        setConfirmDeleteId(null)
+                        onRemoveList(list.id)
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {isOpen && (
+                <div id={panelId}>
+                  <AddRow
+                    placeholder="Add something to do…"
+                    label={`Add item to ${list.name}`}
+                    onAdd={(text) => onAddItem(list.id, text)}
+                  />
+                  {list.items.length === 0 ? (
+                    <p className="empty todo-empty">Nothing on this list yet.</p>
+                  ) : (
+                    <ul className="staple-list">
+                      {list.items.map((item, itemIndex) => (
+                        <li key={item.id}>
+                          {editing ? (
+                            <div className="staple is-edit">
+                              <span className="edit-item-name">{item.text || 'Untitled'}</span>
+                              <input
+                                className="inline-edit"
+                                value={item.text}
+                                onChange={(event) =>
+                                  onRenameItem(list.id, item.id, event.target.value)
+                                }
+                                aria-label={`Rename ${item.text || 'to-do item'}`}
+                              />
+                              <div className="row-actions">
+                                <MoveButtons
+                                  label={item.text}
+                                  onUp={() => onMoveItem(list.id, itemIndex, -1)}
+                                  onDown={() => onMoveItem(list.id, itemIndex, 1)}
+                                  disableUp={itemIndex === 0}
+                                  disableDown={itemIndex === list.items.length - 1}
+                                />
+                                <button
+                                  type="button"
+                                  className="icon-btn danger"
+                                  onClick={() => onRemoveItem(list.id, item.id)}
+                                  aria-label={`Remove ${item.text}`}
+                                >
+                                  <CloseIcon />
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className={`staple todo-row${item.done ? ' is-have' : ''}`}>
+                              <label className="todo-check">
+                                <input
+                                  type="checkbox"
+                                  checked={item.done}
+                                  onChange={() => onToggleItem(list.id, item.id)}
+                                />
+                                <span className="box" aria-hidden="true" />
+                                <span className="staple-name todo-text">{item.text}</span>
+                              </label>
+                              <button
+                                type="button"
+                                className="ghost-x todo-remove"
+                                onClick={() => onRemoveItem(list.id, item.id)}
+                                aria-label={`Remove ${item.text}`}
+                              >
+                                <CloseIcon />
+                              </button>
+                            </div>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </article>
+          )
+        })
       )}
     </section>
   )

@@ -178,6 +178,19 @@ export function ChevronIcon({ className }: IconProps) {
   )
 }
 
+export function ChecklistIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M9.5 6.5H19" />
+      <path d="M9.5 12H19" />
+      <path d="M9.5 17.5H19" />
+      <path d="M4.5 6.5l1.2 1.2 2-2.2" />
+      <path d="M4.5 12l1.2 1.2 2-2.2" />
+      <circle cx="5.8" cy="17.5" r="1.2" />
+    </Svg>
+  )
+}
+
 const CATEGORY_ICONS: Record<string, (props: IconProps) => ReactNode> = {
   produce: ProduceIcon,
   condiments: CondimentsIcon,
