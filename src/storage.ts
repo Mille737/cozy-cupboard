@@ -5,6 +5,7 @@ import {
   type StapleCategory,
   type StapleItem,
 } from './data/staples'
+import type { HouseholdSession } from './cloud'
 
 export type ExtraItem = {
   id: string
@@ -22,12 +23,14 @@ export type CupboardState = {
   inStock: Record<string, boolean>
   extras: ExtraItem[]
   dinners: DinnerIdea[]
-  collapsed: string[]
+  /** Section ids that are open; missing ids stay collapsed. */
+  expanded: string[]
 }
 
 const KEY = 'cozy-cupboard:v2'
 const LEGACY_KEY = 'cozy-cupboard:v1'
 const HOUSEHOLD_KEY = 'cozy-cupboard:household'
+const SESSION_KEY = 'cozy-cupboard:session'
 
 export function emptyState(): CupboardState {
   return {
@@ -35,7 +38,7 @@ export function emptyState(): CupboardState {
     inStock: defaultStock(),
     extras: [],
     dinners: [],
-    collapsed: [],
+    expanded: [],
   }
 }
 
@@ -64,7 +67,27 @@ function asCategories(value: unknown): StapleCategory[] | null {
   return categories.length ? categories : null
 }
 
-export function normalizeState(parsed: Partial<CupboardState> | null | undefined): CupboardState {
+function asExpanded(
+  parsed: Partial<CupboardState> & { collapsed?: unknown },
+  categories: StapleCategory[],
+): string[] {
+  if (Array.isArray(parsed.expanded)) {
+    return parsed.expanded.filter((id): id is string => typeof id === 'string')
+  }
+  // Legacy: `collapsed` listed folded ids; empty meant everything open.
+  // New default is everything folded, so only preserve partial fold prefs.
+  if (Array.isArray(parsed.collapsed) && parsed.collapsed.length > 0) {
+    const folded = new Set(
+      parsed.collapsed.filter((id): id is string => typeof id === 'string'),
+    )
+    return categories.map((category) => category.id).filter((id) => !folded.has(id))
+  }
+  return []
+}
+
+export function normalizeState(
+  parsed: (Partial<CupboardState> & { collapsed?: unknown }) | null | undefined,
+): CupboardState {
   const fallback = emptyState()
   if (!parsed) return fallback
   const categories = asCategories(parsed.categories) ?? fallback.categories
@@ -73,9 +96,7 @@ export function normalizeState(parsed: Partial<CupboardState> | null | undefined
     inStock: { ...defaultStock(categories), ...parsed.inStock },
     extras: Array.isArray(parsed.extras) ? parsed.extras : [],
     dinners: Array.isArray(parsed.dinners) ? parsed.dinners : [],
-    collapsed: Array.isArray(parsed.collapsed)
-      ? parsed.collapsed.filter((id): id is string => typeof id === 'string')
-      : [],
+    expanded: asExpanded(parsed, categories),
   }
 }
 
@@ -93,39 +114,36 @@ export function saveState(state: CupboardState) {
   localStorage.setItem(KEY, JSON.stringify(state))
 }
 
-export function getOrCreateHouseholdId() {
+export function loadSession(): HouseholdSession | null {
   try {
-    const fromUrl = new URLSearchParams(window.location.search).get('h')?.trim()
-    if (fromUrl) {
-      localStorage.setItem(HOUSEHOLD_KEY, fromUrl)
-      const clean = new URL(window.location.href)
-      clean.searchParams.delete('h')
-      window.history.replaceState({}, '', clean.pathname + clean.hash)
-      return fromUrl
+    const raw = localStorage.getItem(SESSION_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<HouseholdSession>
+    if (
+      typeof parsed.id !== 'string' ||
+      typeof parsed.name !== 'string' ||
+      typeof parsed.accessToken !== 'string'
+    ) {
+      return null
     }
-    const existing = localStorage.getItem(HOUSEHOLD_KEY)
-    if (existing) return existing
-    const created =
-      typeof crypto !== 'undefined' && 'randomUUID' in crypto
-        ? crypto.randomUUID()
-        : uid()
-    localStorage.setItem(HOUSEHOLD_KEY, created)
-    return created
+    return {
+      id: parsed.id,
+      name: parsed.name,
+      accessToken: parsed.accessToken,
+    }
   } catch {
-    return uid()
+    return null
   }
 }
 
-export function householdShareUrl(householdId: string) {
-  const url = new URL(window.location.href)
-  url.searchParams.set('h', householdId)
-  return url.toString()
+export function saveSession(session: HouseholdSession) {
+  localStorage.setItem(SESSION_KEY, JSON.stringify(session))
+  localStorage.setItem(HOUSEHOLD_KEY, session.id)
 }
 
-export function setHouseholdId(id: string) {
-  const trimmed = id.trim()
-  if (!trimmed) return
-  localStorage.setItem(HOUSEHOLD_KEY, trimmed)
+export function clearSession() {
+  localStorage.removeItem(SESSION_KEY)
+  localStorage.removeItem(HOUSEHOLD_KEY)
 }
 
 export function uid() {

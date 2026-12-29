@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   moveItem,
   nextAccent,
@@ -16,19 +16,32 @@ import {
   PencilIcon,
   PlusIcon,
 } from './icons'
-import { cloudConfigured, fetchCloudState, pushCloudState, type SyncStatus } from './cloud'
 import {
-  getOrCreateHouseholdId,
-  householdShareUrl,
+  cloudConfigured,
+  createHousehold,
+  fetchCloudState,
+  joinHousehold,
+  pushCloudState,
+  type HouseholdSession,
+} from './cloud'
+import {
+  clearSession,
+  loadSession,
   loadState,
   normalizeState,
+  saveSession,
   saveState,
   uid,
+  type CupboardState,
   type DinnerIdea,
   type ExtraItem,
 } from './storage'
 
 type Tab = 'cupboard' | 'shop' | 'dinners'
+
+function stateFingerprint(state: CupboardState) {
+  return JSON.stringify(state)
+}
 
 function App() {
   const [tab, setTab] = useState<Tab>('cupboard')
@@ -37,14 +50,51 @@ function App() {
   const [inStock, setInStock] = useState<Record<string, boolean>>({})
   const [extras, setExtras] = useState<ExtraItem[]>([])
   const [dinners, setDinners] = useState<DinnerIdea[]>([])
-  const [collapsed, setCollapsed] = useState<string[]>([])
+  const [expanded, setExpanded] = useState<string[]>([])
   const [ready, setReady] = useState(false)
   const [leavingIds, setLeavingIds] = useState<string[]>([])
-  const [householdId] = useState(() => getOrCreateHouseholdId())
-  const [syncStatus, setSyncStatus] = useState<SyncStatus>(
-    cloudConfigured ? 'loading' : 'offline',
-  )
-  const [copied, setCopied] = useState(false)
+  const [session, setSession] = useState<HouseholdSession | null>(() => loadSession())
+  const [gateBusy, setGateBusy] = useState(false)
+  const [gateError, setGateError] = useState('')
+  const skipNextPush = useRef(false)
+  const latestState = useRef<CupboardState>(loadState())
+  const pushTimer = useRef<number | null>(null)
+  const pushInFlight = useRef(false)
+  const editingRef = useRef(editing)
+  editingRef.current = editing
+
+  function applyCupboard(next: CupboardState, opts?: { skipPush?: boolean }) {
+    if (opts?.skipPush) skipNextPush.current = true
+    latestState.current = next
+    setCategories(next.categories)
+    setInStock(next.inStock)
+    setExtras(next.extras)
+    setDinners(next.dinners)
+    setExpanded(next.expanded)
+    saveState(next)
+  }
+
+  function isTypingInField() {
+    const el = document.activeElement
+    if (!el || !(el instanceof HTMLElement)) return false
+    const tag = el.tagName
+    return (
+      tag === 'INPUT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      el.isContentEditable
+    )
+  }
+
+  function shouldPauseRemotePull() {
+    // Don't clobber in-progress typing, edit mode, or a save that hasn't landed yet.
+    return (
+      editingRef.current ||
+      isTypingInField() ||
+      pushInFlight.current ||
+      pushTimer.current !== null
+    )
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -53,38 +103,29 @@ function App() {
       const local = loadState()
       if (!cloudConfigured) {
         if (cancelled) return
-        setCategories(local.categories)
-        setInStock(local.inStock)
-        setExtras(local.extras)
-        setDinners(local.dinners)
-        setCollapsed(local.collapsed)
-        setSyncStatus('offline')
+        applyCupboard(local, { skipPush: true })
+        setReady(true)
+        return
+      }
+
+      if (!session) {
+        if (cancelled) return
+        applyCupboard(local, { skipPush: true })
         setReady(true)
         return
       }
 
       try {
-        const remote = await fetchCloudState(householdId)
+        const remote = await fetchCloudState(session)
         if (cancelled) return
         const next = remote ? normalizeState(remote) : local
-        setCategories(next.categories)
-        setInStock(next.inStock)
-        setExtras(next.extras)
-        setDinners(next.dinners)
-        setCollapsed(next.collapsed)
-        saveState(next)
+        applyCupboard(next, { skipPush: Boolean(remote) })
         if (!remote) {
-          await pushCloudState(householdId, next)
+          await pushCloudState(session, next)
         }
-        setSyncStatus('saved')
       } catch {
         if (cancelled) return
-        setCategories(local.categories)
-        setInStock(local.inStock)
-        setExtras(local.extras)
-        setDinners(local.dinners)
-        setCollapsed(local.collapsed)
-        setSyncStatus('error')
+        applyCupboard(local, { skipPush: true })
       } finally {
         if (!cancelled) setReady(true)
       }
@@ -94,24 +135,122 @@ function App() {
     return () => {
       cancelled = true
     }
-  }, [householdId])
+  }, [session])
 
   useEffect(() => {
     if (!ready) return
-    const state = { categories, inStock, extras, dinners, collapsed }
+    const state = { categories, inStock, extras, dinners, expanded }
+    latestState.current = state
     saveState(state)
 
-    if (!cloudConfigured) return
+    if (!cloudConfigured || !session) return
+    if (skipNextPush.current) {
+      skipNextPush.current = false
+      return
+    }
 
-    setSyncStatus('saving')
-    const timer = window.setTimeout(() => {
-      void pushCloudState(householdId, state)
-        .then(() => setSyncStatus('saved'))
-        .catch(() => setSyncStatus('error'))
+    if (pushTimer.current !== null) {
+      window.clearTimeout(pushTimer.current)
+    }
+
+    pushTimer.current = window.setTimeout(() => {
+      pushTimer.current = null
+      pushInFlight.current = true
+      void pushCloudState(session, state)
+        .catch(() => {})
+        .finally(() => {
+          pushInFlight.current = false
+        })
     }, 500)
 
-    return () => window.clearTimeout(timer)
-  }, [ready, categories, inStock, extras, dinners, collapsed, householdId])
+    return () => {
+      if (pushTimer.current !== null) {
+        window.clearTimeout(pushTimer.current)
+        pushTimer.current = null
+      }
+    }
+  }, [ready, categories, inStock, extras, dinners, expanded, session])
+
+  useEffect(() => {
+    if (!cloudConfigured || !session || !ready) return
+
+    let cancelled = false
+
+    async function pullRemote() {
+      if (document.visibilityState === 'hidden') return
+      if (shouldPauseRemotePull()) return
+      try {
+        const remote = await fetchCloudState(session!)
+        if (cancelled || !remote) return
+        if (shouldPauseRemotePull()) return
+        const next = normalizeState(remote)
+        if (stateFingerprint(next) === stateFingerprint(latestState.current)) return
+        applyCupboard(next, { skipPush: true })
+      } catch {
+        // Keep local edits if the cloud is briefly unreachable.
+      }
+    }
+
+    const timer = window.setInterval(() => {
+      void pullRemote()
+    }, 4000)
+
+    const onVisible = () => {
+      void pullRemote()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onVisible)
+
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onVisible)
+    }
+  }, [session, ready])
+
+  async function handleCreateHousehold(name: string, password: string) {
+    setGateBusy(true)
+    setGateError('')
+    try {
+      const nextSession = await createHousehold(name, password)
+      const local = loadState()
+      await pushCloudState(nextSession, local)
+      saveSession(nextSession)
+      setSession(nextSession)
+    } catch (error) {
+      setGateError(error instanceof Error ? error.message : 'Could not create household')
+    } finally {
+      setGateBusy(false)
+    }
+  }
+
+  async function handleJoinHousehold(name: string, password: string) {
+    setGateBusy(true)
+    setGateError('')
+    try {
+      const nextSession = await joinHousehold(name, password)
+      const remote = await fetchCloudState(nextSession)
+      const next = remote ? normalizeState(remote) : loadState()
+      applyCupboard(next, { skipPush: Boolean(remote) })
+      if (!remote) await pushCloudState(nextSession, next)
+      saveSession(nextSession)
+      setSession(nextSession)
+    } catch (error) {
+      setGateError(error instanceof Error ? error.message : 'Could not join household')
+    } finally {
+      setGateBusy(false)
+    }
+  }
+
+  function handleLeaveHousehold() {
+    if (!window.confirm('Leave this household on this device? Lists stay saved in the cloud.')) {
+      return
+    }
+    clearSession()
+    setSession(null)
+    setEditing(false)
+  }
 
   const needByCategory = useMemo(() => {
     return categories
@@ -204,7 +343,7 @@ function App() {
     if (!window.confirm(message)) return
     const removedIds = new Set(category.items.map((item) => item.id))
     setCategories((current) => current.filter((entry) => entry.id !== id))
-    setCollapsed((current) => current.filter((entry) => entry !== id))
+    setExpanded((current) => current.filter((entry) => entry !== id))
     setInStock((current) => {
       const next = { ...current }
       for (const itemId of removedIds) delete next[itemId]
@@ -270,8 +409,8 @@ function App() {
     )
   }
 
-  function toggleCollapsed(id: string) {
-    setCollapsed((current) =>
+  function toggleExpanded(id: string) {
+    setExpanded((current) =>
       current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id],
     )
   }
@@ -286,117 +425,202 @@ function App() {
           </span>
           <div>
             <h1>Cozy Cupboard</h1>
+            {session && <p className="household-label">{session.name}</p>}
           </div>
         </div>
-        <button
-          type="button"
-          className={`edit-toggle${editing ? ' is-on' : ''}`}
-          onClick={() => setEditing((current) => !current)}
-        >
-          {editing ? <CheckIcon /> : <PencilIcon />}
-          {editing ? 'Done' : 'Edit'}
-        </button>
+        {session || !cloudConfigured ? (
+          <button
+            type="button"
+            className={`edit-toggle${editing ? ' is-on' : ''}`}
+            onClick={() => setEditing((current) => !current)}
+          >
+            {editing ? <CheckIcon /> : <PencilIcon />}
+            {editing ? 'Done' : 'Edit'}
+          </button>
+        ) : (
+          <span />
+        )}
       </header>
 
-      {editing && (
-        <p className="edit-banner">
-          Edit mode: add, rename, or remove sections and items. Stock checkmarks wait until you tap
-          Done.
-        </p>
+      {cloudConfigured && !session && (
+        <HouseholdGate
+          busy={gateBusy}
+          error={gateError}
+          onCreate={handleCreateHousehold}
+          onJoin={handleJoinHousehold}
+        />
       )}
 
-      <p className={`sync-line sync-${syncStatus}`} aria-live="polite">
-        {syncStatus === 'offline' && 'Local only — add cloud keys to sync anywhere.'}
-        {syncStatus === 'loading' && 'Loading your cupboard…'}
-        {syncStatus === 'saving' && 'Saving to the cloud…'}
-        {syncStatus === 'saved' && 'Synced to the cloud.'}
-        {syncStatus === 'error' && 'Couldn’t reach the cloud — changes stay on this phone.'}
-      </p>
+      {(session || !cloudConfigured) && (
+        <>
+          {editing && (
+            <p className="edit-banner">
+              Edit mode: add, rename, or remove sections and items. Stock checkmarks wait until you
+              tap Done.
+            </p>
+          )}
 
-      {cloudConfigured && (
+          {session && editing && (
+            <button type="button" className="leave-household" onClick={handleLeaveHousehold}>
+              Leave household on this device
+            </button>
+          )}
+
+          <main className="screen">
+            {tab === 'cupboard' && (
+              <Cupboard
+                editing={editing}
+                categories={categories}
+                inStock={inStock}
+                expanded={expanded}
+                onToggle={toggleStaple}
+                onToggleExpanded={toggleExpanded}
+                needCount={needCount}
+                onAddCategory={addCategory}
+                onRenameCategory={updateCategory}
+                onRemoveCategory={removeCategory}
+                onMoveCategory={moveCategory}
+                onAddStaple={addStaple}
+                onRenameStaple={renameStaple}
+                onRemoveStaple={removeStaple}
+                onMoveStaple={moveStaple}
+              />
+            )}
+            {tab === 'shop' && (
+              <Shop
+                editing={editing}
+                needByCategory={needByCategory}
+                extras={extras}
+                leavingIds={leavingIds}
+                onAddExtra={addExtra}
+                onRenameExtra={renameExtra}
+                onRemoveExtra={removeExtra}
+                onCheckExtra={checkExtra}
+                onRestock={(id) => {
+                  setInStock((current) => ({ ...current, [id]: true }))
+                }}
+              />
+            )}
+            {tab === 'dinners' && (
+              <Dinners
+                editing={editing}
+                dinners={dinners}
+                onAdd={addDinner}
+                onUpdate={updateDinner}
+                onRemove={removeDinner}
+              />
+            )}
+          </main>
+
+          <nav className="dock" aria-label="Main">
+            <TabButton
+              active={tab === 'cupboard'}
+              onClick={() => setTab('cupboard')}
+              icon={<CupboardIcon />}
+              label="Cupboard"
+            />
+            <TabButton
+              active={tab === 'shop'}
+              onClick={() => setTab('shop')}
+              icon={<BasketIcon />}
+              label="Shop"
+              badge={shopCount}
+            />
+            <TabButton
+              active={tab === 'dinners'}
+              onClick={() => setTab('dinners')}
+              icon={<ForkIcon />}
+              label="Dinners"
+            />
+          </nav>
+        </>
+      )}
+    </div>
+  )
+}
+
+function HouseholdGate({
+  busy,
+  error,
+  onCreate,
+  onJoin,
+}: {
+  busy: boolean
+  error: string
+  onCreate: (name: string, password: string) => Promise<void>
+  onJoin: (name: string, password: string) => Promise<void>
+}) {
+  const [mode, setMode] = useState<'create' | 'join'>('create')
+  const [name, setName] = useState('')
+  const [password, setPassword] = useState('')
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault()
+    if (mode === 'create') await onCreate(name, password)
+    else await onJoin(name, password)
+  }
+
+  return (
+    <section className="household-gate">
+      <h2>{mode === 'create' ? 'Create your household' : 'Join your household'}</h2>
+      <p>
+        {mode === 'create'
+          ? 'Pick a name and password. Other devices use the same details to sync automatically.'
+          : 'Enter the household name and password to sync this device.'}
+      </p>
+      <div className="gate-tabs" role="tablist" aria-label="Household access">
         <button
           type="button"
-          className="share-sync"
-          onClick={() => {
-            const link = householdShareUrl(householdId)
-            void navigator.clipboard.writeText(link).then(() => {
-              setCopied(true)
-              window.setTimeout(() => setCopied(false), 1800)
-            })
-          }}
+          role="tab"
+          aria-selected={mode === 'create'}
+          className={mode === 'create' ? 'is-active' : undefined}
+          onClick={() => setMode('create')}
+          disabled={busy}
         >
-          {copied ? 'Link copied' : 'Copy sync link for other devices'}
+          Create
         </button>
-      )}
-
-      <main className="screen">
-        {tab === 'cupboard' && (
-          <Cupboard
-            editing={editing}
-            categories={categories}
-            inStock={inStock}
-            collapsed={collapsed}
-            onToggle={toggleStaple}
-            onToggleCollapsed={toggleCollapsed}
-            needCount={needCount}
-            onAddCategory={addCategory}
-            onRenameCategory={updateCategory}
-            onRemoveCategory={removeCategory}
-            onMoveCategory={moveCategory}
-            onAddStaple={addStaple}
-            onRenameStaple={renameStaple}
-            onRemoveStaple={removeStaple}
-            onMoveStaple={moveStaple}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'join'}
+          className={mode === 'join' ? 'is-active' : undefined}
+          onClick={() => setMode('join')}
+          disabled={busy}
+        >
+          Join
+        </button>
+      </div>
+      <form className="gate-form" onSubmit={(event) => void handleSubmit(event)}>
+        <label>
+          Household name
+          <input
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            autoComplete="organization"
+            placeholder="e.g. Camille’s kitchen"
+            required
+            minLength={2}
+            disabled={busy}
           />
-        )}
-        {tab === 'shop' && (
-          <Shop
-            editing={editing}
-            needByCategory={needByCategory}
-            extras={extras}
-            leavingIds={leavingIds}
-            onAddExtra={addExtra}
-            onRenameExtra={renameExtra}
-            onRemoveExtra={removeExtra}
-            onCheckExtra={checkExtra}
-            onRestock={(id) => {
-              setInStock((current) => ({ ...current, [id]: true }))
-            }}
+        </label>
+        <label>
+          Password
+          <input
+            type="password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            autoComplete={mode === 'create' ? 'new-password' : 'current-password'}
+            required
+            minLength={4}
+            disabled={busy}
           />
-        )}
-        {tab === 'dinners' && (
-          <Dinners
-            editing={editing}
-            dinners={dinners}
-            onAdd={addDinner}
-            onUpdate={updateDinner}
-            onRemove={removeDinner}
-          />
-        )}
-      </main>
-
-      <nav className="dock" aria-label="Main">
-        <TabButton
-          active={tab === 'cupboard'}
-          onClick={() => setTab('cupboard')}
-          icon={<CupboardIcon />}
-          label="Cupboard"
-        />
-        <TabButton
-          active={tab === 'shop'}
-          onClick={() => setTab('shop')}
-          icon={<BasketIcon />}
-          label="Shop"
-          badge={shopCount}
-        />
-        <TabButton
-          active={tab === 'dinners'}
-          onClick={() => setTab('dinners')}
-          icon={<ForkIcon />}
-          label="Dinners"
-        />
-      </nav>
-    </div>
+        </label>
+        {error && <p className="gate-error">{error}</p>}
+        <button type="submit" className="gate-submit" disabled={busy}>
+          {busy ? 'Working…' : mode === 'create' ? 'Create household' : 'Join household'}
+        </button>
+      </form>
+    </section>
   )
 }
 
@@ -433,9 +657,9 @@ function Cupboard({
   editing,
   categories,
   inStock,
-  collapsed,
+  expanded,
   onToggle,
-  onToggleCollapsed,
+  onToggleExpanded,
   needCount,
   onAddCategory,
   onRenameCategory,
@@ -449,9 +673,9 @@ function Cupboard({
   editing: boolean
   categories: StapleCategory[]
   inStock: Record<string, boolean>
-  collapsed: string[]
+  expanded: string[]
   onToggle: (id: string) => void
-  onToggleCollapsed: (id: string) => void
+  onToggleExpanded: (id: string) => void
   needCount: number
   onAddCategory: (label: string) => void
   onRenameCategory: (id: string, label: string) => void
@@ -483,7 +707,7 @@ function Cupboard({
 
       {categories.map((category, categoryIndex) => {
         const missing = category.items.filter((item) => !inStock[item.id]).length
-        const isOpen = !collapsed.includes(category.id)
+        const isOpen = expanded.includes(category.id)
         const panelId = `category-panel-${category.id}`
         return (
           <article className={`category${isOpen ? '' : ' is-folded'}`} key={category.id}>
@@ -491,7 +715,7 @@ function Cupboard({
               <button
                 type="button"
                 className="category-toggle"
-                onClick={() => onToggleCollapsed(category.id)}
+                onClick={() => onToggleExpanded(category.id)}
                 aria-expanded={isOpen}
                 aria-controls={panelId}
               >
